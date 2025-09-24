@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>メギドセリフ一括切り抜き＆OCRツール</title>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <style>
+    /* 基本設定 */
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      background-color: #f0f2f5;
+      color: #1c1e21;
+    }
+
+    /* 全体を囲むコンテナ */
+    .container {
+      max-width: 800px;
+      margin: 0 auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px; /* 要素間の余白 */
+    }
+
+    /* 各セクションのスタイル */
+    .card {
+      background-color: #ffffff;
+      border-radius: 8px;
+      padding: 16px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+    }
+
+    h2 {
+      margin-top: 0;
+      font-size: 1.2rem;
+      color: #606770;
+    }
+    
+    /* ドラッグ＆ドロップエリア */
+    #drop-zone {
+        border: 2px dashed #ccc;
+        border-radius: 8px;
+        padding: 40px;
+        text-align: center;
+        color: #606770;
+        cursor: pointer;
+        transition: background-color 0.2s, border-color 0.2s;
+    }
+    #drop-zone.dragover {
+        background-color: #e9f5ff;
+        border-color: #1877f2;
+    }
+
+    /* 結果リスト */
+    #results-list {
+        list-style: none;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
+    #results-list li {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 12px;
+        background-color: #f7f8fa;
+        border-radius: 6px;
+    }
+    #results-list .file-name {
+        flex-grow: 1;
+        font-size: 0.9rem;
+        word-break: break-all;
+    }
+    
+    /* ダウンロードボタンのスタイル */
+    .download-link {
+      display: inline-block;
+      padding: 8px 16px;
+      font-size: 0.9rem;
+      font-weight: bold;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      text-align: center;
+      text-decoration: none;
+      background-color: #e4e6eb;
+      color: #050505;
+      transition: background-color 0.2s;
+    }
+    .download-link:hover {
+        background-color: #d8dade;
+    }
+
+    /* 元のファイル選択ボタンは隠す */
+    #fileInput {
+      display: none;
+    }
+
+    /* 内部処理用のCanvasは非表示 */
+    #canvas {
+        display: none;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <div class="card">
+      <h2>1. ファイルを追加</h2>
+      <div id="drop-zone">
+        <p>ここに画像ファイルをドラッグ＆ドロップ<br>または、このエリアをクリックしてファイルを選択</p>
+      </div>
+      <input type="file" id="fileInput" accept="image/*" multiple>
+    </div>
+
+    <div class="card">
+      <h2>2. 処理結果</h2>
+      <ul id="results-list">
+          </ul>
+    </div>
+  </div>
+  
+  <canvas id="canvas"></canvas>
+
+  <script>
+    const fileInput = document.getElementById('fileInput');
+    const dropZone = document.getElementById('drop-zone');
+    const resultsList = document.getElementById('results-list');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+
+    // --- ドラッグ＆ドロップのイベント設定 ---
+    dropZone.addEventListener('click', () => fileInput.click());
+
+    dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropZone.classList.add('dragover');
+    });
+
+    dropZone.addEventListener('dragleave', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('dragover');
+    });
+
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('dragover');
+      const files = e.dataTransfer.files;
+      if (files.length) {
+        handleFiles(files);
+      }
+    });
+
+    fileInput.addEventListener('change', (e) => {
+        if (e.target.files.length) {
+            handleFiles(e.target.files);
+        }
+    });
+    
+    // --- ファイル処理 ---
+    function handleFiles(files) {
+        // ファイルリストを配列に変換してループ処理
+        [...files].forEach(file => {
+            if (file.type.startsWith('image/')) {
+                processImage(file);
+            }
+        });
+    }
+
+    // 画像ファイルを1つずつ処理する非同期関数
+    async function processImage(file) {
+      // 元のファイル名から拡張子を除いた部分を取得
+      const baseFileName = file.name.split('.').slice(0, -1).join('.');
+
+      // 結果表示用のリストアイテムを作成
+      const listItem = document.createElement('li');
+      listItem.innerHTML = `<span class="file-name">${file.name}</span> <span class="status">処理中...</span>`;
+      resultsList.appendChild(listItem);
+
+      try {
+        // FileReaderをPromiseでラップして非同期に画像を読み込む
+        const imageSrc = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = e => resolve(e.target.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+
+        // ImageオブジェクトをPromiseでラップして非同期に画像をロード
+        const img = await new Promise((resolve, reject) => {
+          const image = new Image();
+          image.onload = () => resolve(image);
+          image.onerror = reject;
+          image.src = imageSrc;
+        });
+
+        canvas.width = img.width;
+        canvas.height = img.height;
+        ctx.drawImage(img, 0, 0);
+
+        // --- 1. 画像の切り抜き ---
+        const startX = img.width * 0;
+        const startY = img.height * 0.68;
+        const cropWidth = img.width * 1.0;
+        const cropHeight = img.height * 0.2;
+
+        const cropCanvas = document.createElement('canvas');
+        cropCanvas.width = cropWidth;
+        cropCanvas.height = cropHeight;
+        const cropCtx = cropCanvas.getContext('2d');
+        cropCtx.drawImage(img, startX, startY, cropWidth, cropHeight, 0, 0, cropWidth, cropHeight);
+        
+        const croppedImageURL = cropCanvas.toDataURL('image/png');
+
+        // --- 2. OCRの実行 ---
+        // OCR用に画像を前処理（白黒化）
+        const ocrCanvas = document.createElement('canvas');
+        ocrCanvas.width = cropWidth;
+        ocrCanvas.height = cropHeight;
+        const ocrCtx = ocrCanvas.getContext('2d');
+        ocrCtx.drawImage(cropCanvas, 0, 0);
+        const imgData = ocrCtx.getImageData(0, 0, ocrCanvas.width, ocrCanvas.height);
+        const d = imgData.data;
+        for (let i = 0; i < d.length; i += 4) {
+          const avg = (d[i] + d[i + 1] + d[i + 2]) / 3;
+          const bw = avg > 140 ? 255 : 0;
+          d[i] = d[i + 1] = d[i + 2] = bw;
+        }
+        ocrCtx.putImageData(imgData, 0, 0);
+
+        // Tesseract.jsでOCR
+        const { data: { text } } = await Tesseract.recognize(ocrCanvas.toDataURL(), 'jpn');
+        let cleanText = text.replace(/[ 　]/g, '').replace(/LOG/gi, '');
+
+        // --- 3. 結果の表示とダウンロードリンクの生成 ---
+        updateResults(listItem, baseFileName, croppedImageURL, cleanText);
+
+      } catch (error) {
+        console.error('Error processing file:', file.name, error);
+        listItem.querySelector('.status').textContent = 'エラーが発生しました';
+        listItem.querySelector('.status').style.color = 'red';
+      }
+    }
+
+    // 結果リストの表示を更新し、ダウンロードリンクを生成する関数
+    function updateResults(listItem, baseFileName, croppedImageURL, ocrText) {
+        // 「処理中...」のテキストをクリア
+        listItem.querySelector('.status').remove();
+
+        // 切り抜き画像のダウンロードリンクを作成
+        const imageLink = document.createElement('a');
+        imageLink.href = croppedImageURL;
+        imageLink.download = `${baseFileName}-Cropped.png`;
+        imageLink.textContent = '画像保存';
+        imageLink.classList.add('download-link');
+        
+        // OCRテキストのダウンロードリンクを作成
+        const textLink = document.createElement('a');
+        const blob = new Blob([ocrText], { type: 'text/plain' });
+        textLink.href = URL.createObjectURL(blob);
+        textLink.download = `${baseFileName}-scanned.txt`;
+        textLink.textContent = 'テキスト保存';
+        textLink.classList.add('download-link');
+
+        listItem.appendChild(imageLink);
+        listItem.appendChild(textLink);
+    }
+  </script>
+</body>
+</html>
